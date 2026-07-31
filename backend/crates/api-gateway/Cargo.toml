@@ -1,0 +1,20 @@
+[package]
+name = "api-gateway"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tokio.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+indexer = { path = "../indexer" }
+ranking = { path = "../ranking" }
+semantic-client = { path = "../semantic-client" }
+document-store = { path = "../document-store" }
+chrono.workspace = true
+anyhow = "1"

@@ -1,0 +1,166 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ai-search-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ai_search}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_search}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_search}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../database/postgres/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_search}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: ai-search-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ..
+      dockerfile: infra/docker/backend.Dockerfile
+    container_name: ai-search-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      RUST_LOG: info
+      DATABASE_URL: postgres://${POSTGRES_USER:-ai_search}:${POSTGRES_PASSWORD:-ai_search}@postgres:5432/${POSTGRES_DB:-ai_search}
+      REDIS_URL: redis://redis:6379
+      INDEX_PATH: /data/index
+      RANKING_WEIGHT_RELEVANCE: ${RANKING_WEIGHT_RELEVANCE:-0.40}
+      RANKING_WEIGHT_SEMANTIC: ${RANKING_WEIGHT_SEMANTIC:-0.25}
+      RANKING_WEIGHT_POPULARITY: ${RANKING_WEIGHT_POPULARITY:-0.15}
+      RANKING_WEIGHT_FRESHNESS: ${RANKING_WEIGHT_FRESHNESS:-0.12}
+      RANKING_WEIGHT_QUALITY: ${RANKING_WEIGHT_QUALITY:-0.08}
+      SEMANTIC_SEARCH_URL: http://semantic-search:8001
+      SEMANTIC_SEARCH_TIMEOUT_MS: ${SEMANTIC_SEARCH_TIMEOUT_MS:-800}
+    volumes:
+      - tantivy_index:/data/index
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: infra/docker/frontend.Dockerfile
+    container_name: ai-search-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NEXT_PUBLIC_API_URL: http://backend:8080
+    ports:
+      - "3000:3000"
+
+  crawler:
+    build:
+      context: ..
+      dockerfile: infra/docker/crawler.Dockerfile
+    container_name: ai-search-crawler
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RUST_LOG: info
+      DATABASE_URL: postgres://${POSTGRES_USER:-ai_search}:${POSTGRES_PASSWORD:-ai_search}@postgres:5432/${POSTGRES_DB:-ai_search}
+
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      CRAWLER_MAX_CONCURRENCY: 4
+      CRAWLER_POLL_INTERVAL_SECS: 10
+      CRAWLER_BATCH_SIZE: 10
+
+  indexer:
+    build:
+      context: ..
+      dockerfile: infra/docker/indexer.Dockerfile
+    container_name: ai-search-indexer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RUST_LOG: info
+      DATABASE_URL: postgres://${POSTGRES_USER:-ai_search}:${POSTGRES_PASSWORD:-ai_search}@postgres:5432/${POSTGRES_DB:-ai_search}
+      INDEX_PATH: /data/index
+      INDEXER_POLL_INTERVAL_SECS: 15
+    volumes:
+      - tantivy_index:/data/index
+
+  qdrant:
+    image: qdrant/qdrant:v1.9.4
+    container_name: ai-search-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  semantic-search:
+    build:
+      context: ..
+      dockerfile: infra/docker/semantic-search.Dockerfile
+    container_name: ai-search-semantic-search
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    environment:
+      SERVICE_ROLE: api
+      QDRANT_URL: http://qdrant:6333
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      USE_ONNX: ${USE_ONNX:-false}
+    ports:
+      - "8001:8001"
+
+
+  embedding-sync:
+    build:
+      context: ..
+      dockerfile: infra/docker/semantic-search.Dockerfile
+    container_name: ai-search-embedding-sync
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      SERVICE_ROLE: sync
+      DATABASE_URL: postgres://${POSTGRES_USER:-ai_search}:${POSTGRES_PASSWORD:-ai_search}@postgres:5432/${POSTGRES_DB:-ai_search}
+      QDRANT_URL: http://qdrant:6333
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      USE_ONNX: ${USE_ONNX:-false}
+      EMBEDDING_SYNC_POLL_INTERVAL_SECS: 20
+
+volumes:
+  postgres_data:
+
+  tantivy_index:
+  qdrant_data:

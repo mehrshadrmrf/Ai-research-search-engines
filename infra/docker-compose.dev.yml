@@ -1,0 +1,20 @@
+version: "3.9"
+
+services:
+  backend:
+    profiles: ["full"]
+
+  frontend:
+    profiles: ["full"]
+
+  crawler:
+    profiles: ["full"]
+
+  indexer:
+    profiles: ["full"]
+
+  semantic-search:
+    profiles: ["full"]
+
+  embedding-sync:
+    profiles: ["full"]

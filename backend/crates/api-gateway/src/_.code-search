@@ -1,0 +1,696 @@
+# Query: —
+# ContextLines: 1
+
+167 results - 48 files
+
+backend/crates/api-gateway/src/main.rs:
+  29      let search_engine = SearchEngine::open(&config.index_path)
+  30:         .expect("failed to open search index — check INDEX_PATH and permissions");
+  31  
+
+  33          .await
+  34:         .expect("failed to connect to Postgres — check DATABASE_URL");
+  35  
+
+  66          // it into a clean 500 response for that one request instead of
+  67:         // crashing the whole process — which previously could cascade into
+  68          // exactly the "frontend gets a 500 because the container died"
+
+  83      fn test_state() -> AppState {
+  84:         // A throwaway temp-dir index — empty, but enough to exercise
+  85          // routing and the "no results" path without touching Postgres.
+
+  90              ranking_weights: ranking::RankingWeights::default(),
+  91:             // Deliberately unreachable — tests exercise the fail-soft path
+  92              // (empty semantic results) rather than needing a live service.
+
+backend/crates/api-gateway/src/state.rs:
+  10      pub search_engine: Arc<SearchEngine>,
+  11:     /// Small `Copy` struct — cloned per-request is effectively free, no
+  12      /// need for an `Arc` here.
+
+  18      /// Phase 6: direct Postgres reads for recommendations (related
+  19:     /// authors) and the duplicate-candidates listing — things that are
+  20      /// plain relational queries, not search-index concerns.
+
+backend/crates/api-gateway/src/routes/duplicates.rs:
+  27  /// flags near-duplicate pairs (see semantic-search/app/sync.py) into
+  28: /// `duplicate_candidates`, but never auto-merges or hides anything — a
+  29  /// human should look at flagged pairs before any documents get merged or
+
+backend/crates/api-gateway/src/routes/health.rs:
+  24      Json(json!({
+  25:         "message": "AI Research Search Engine — api-gateway is running"
+  26      }))
+
+backend/crates/api-gateway/src/routes/recommendations.rs:
+  29  /// Phase 5 embeddings already in Qdrant) plus "related authors" (a plain
+  30: /// Postgres query — no model needed for "these people wrote something
+  31  /// else you might want"). Combined into one response since a frontend
+
+  64  
+  65:     // --- Similar documents (Phase 5 embeddings via Qdrant) — fails soft ---
+  66      let semantic_hits = state
+
+backend/crates/api-gateway/src/routes/search.rs:
+   18  pub struct SearchParams {
+   19:     /// The search text. Required — an empty query returns a 400 rather than
+   20      /// silently matching everything, since "browse all documents" isn't a
+
+   23      /// One of: full_text (default), prefix, wildcard, fuzzy. Applies to the
+   24:     /// lexical half of retrieval only — semantic search (Phase 5) always
+   25      /// runs against the raw query text regardless of this mode.
+
+   30      language: Option<String>,
+   31:     /// Phase 6 advanced filters — see filters.rs for how these apply.
+   32      year_from: Option<i32>,
+
+   42      /// (e.g. comparing ranked output with and without the semantic signal).
+   43:     /// Defaults to on — semantic search is meant to always contribute once
+   44      /// the service is up, not be something callers have to opt into.
+
+   64  /// How many semantic-search results to request. Kept independent of the
+   65: /// lexical pool size — semantic search is a separate retrieval path with
+   66  /// its own recall characteristics, not something that should shrink just
+
+   98      let limit = params.limit.clamp(1, MAX_LIMIT);
+   99:     // We need candidates covering this whole page, re-ranked as one pool —
+  100      // see indexer::SearchEngine::search's doc comment for why offset can't
+
+  132  
+  133:     // --- Semantic retrieval (Phase 5) — fails soft, never breaks lexical search ---
+  134      let mut semantic_scores: HashMap<String, f32> = HashMap::new();
+
+  154              // This document matched semantically but wasn't in the lexical
+  155:             // candidate pool at all — hydrate its full fields from the
+  156              // index so it can still appear in results, purely on the
+
+  165                          // Indexed in Qdrant but not (yet) visible to this
+  166:                         // Tantivy reader — e.g. a commit race between the
+  167                          // two sync pipelines. Skip rather than show a
+
+backend/crates/api-gateway/src/routes/suggest.rs:
+  31  ///   - Spell Correction: if the prefix has no matches at all, falls back
+  32: ///     to "did you mean" — the closest indexed term by edit distance.
+  33  /// A frontend calling this on every keystroke gets prefix suggestions
+
+  65      if prefix_matches.is_empty() {
+  66:         // Only the last word matters for a spelling correction — a user
+  67          // typing "efficient tranformer" has "tranformer" as the typo, not
+
+backend/crates/document-store/src/lib.rs:
+    9  /// duplicate listing) depend on this crate instead of hand-rolling their
+   10: /// own SQL — one schema, one place that knows how to query it.
+   11  #[derive(Clone)]
+
+   21  
+   22:     /// Builds a pool without eagerly connecting — the first actual query
+   23      /// is what triggers connection (and fails then, not at construction).
+
+   37      /// so a partial batch always resumes from exactly where it left off.
+   38:     /// This replaced an `id > last_id` cursor in Phase 6 — see migration
+   39      /// 0006's comment for why an id-based cursor silently missed updates
+
+   87  
+   88:     /// Looks up one document by its natural key — used by the
+   89      /// /recommendations endpoint to find the requesting document's own
+
+  113      /// popularity signal so the most-endorsed related work surfaces first.
+  114:     /// Uses Postgres's array-overlap operator (`&&`) — a document with any
+  115      /// author in common counts, not just an exact-author-list match.
+
+  142  
+  143:     /// Recent near-duplicate pairs for a transparency/debug view — Phase 6's
+  144      /// Duplicate Detection doesn't auto-merge or hide anything, it just
+
+backend/crates/document-store/src/models.rs:
+   4  /// Mirrors the `documents` table. This is the row shape the indexer reads
+   5: /// and turns into a Tantivy document — it deliberately matches the
+   6  /// crawler's `ParsedDocument` fields one-to-one so nothing is lost between
+
+  25      /// based on this column (see writer.rs) instead of `id`, so updates to
+  26:     /// already-crawled rows are no longer invisible to the search index —
+  27      /// see migration 0006's comment for the full story.
+  28      pub updated_at: DateTime<Utc>,
+  29:     /// Phase 6 AI Summary — nullable because it's populated by
+  30      /// embedding-sync sometime after the initial crawl, not at crawl time.
+
+  33  
+  34: /// A lightweight projection used for "related by author" recommendations —
+  35  /// callers don't need the full content/tags/etc, just enough to render a
+
+  46  /// One detected near-duplicate pair, joined with both documents' titles for
+  47: /// display — see `duplicate_candidates` (migration 0006) and
+  48  /// semantic-search/app/sync.py, which is what actually populates this
+
+backend/crates/indexer/src/keywords.rs:
+    3  /// A small, dependency-free implementation of RAKE (Rapid Automatic
+    4: /// Keyword Extraction) — the classic statistical (non-ML) approach to
+    5  /// "Automatic Keyword Extraction" from the project spec. Chosen over
+
+   11  ///   1. Split content into candidate phrases at stopwords/punctuation
+   12: ///      (a phrase is a run of non-stopword words — RAKE's core insight is
+   13  ///      that keywords rarely contain stopwords).
+
+   15  ///      words (including itself) co-occur with it across all candidate
+   16: ///      phrases — words that show up in longer, more-repeated phrases
+   17  ///      score higher.
+
+   57      // Single-word, very short phrases ("the", stray punctuation remnants)
+   58:     // slip through occasionally on short/noisy content — filter anything
+   59      // under 3 characters as a final sanity check.
+
+   92  
+   93:     // Cap phrase length at 4 words — RAKE without this can occasionally
+   94      // chain long runs of rare technical terms into an unreadably long
+
+  111              // Degree counts co-occurrence within the phrase, including the
+  112:             // word itself — a word alone in a length-1 phrase gets degree
+  113              // 1 (word_len - 1 + 1), matching the standard RAKE formulation.
+
+backend/crates/indexer/src/reader.rs:
+   24      Wildcard,
+   25:     /// Typo-tolerant matching (edit distance 2) against title terms —
+   26      /// e.g. "Tranformer" still matches "Transformer". This is the
+
+   57      /// This is the "relevance" signal Phase 4's ranking crate normalizes
+   58:     /// and blends with the fields below — it is deliberately *not* the
+   59      /// final score shown to users; see `ranking::rerank`.
+
+   64      pub content_length: u64,
+   65:     /// Phase 6 AI Summary — empty string if embedding-sync hasn't attached
+   66      /// one yet (see documents.summary's nullability story).
+
+   86      /// means this reader picks up new commits written by the separate
+   87:     /// `indexer-sync` process automatically — no restart of api-gateway
+   88      /// needed when new documents get indexed.
+
+  112      /// Retrieves up to `pool_size` candidates for `query_str`, ranked by
+  113:     /// Tantivy's raw relevance score only. Deliberately has no `offset` —
+  114      /// Phase 4's ranking layer re-scores this whole candidate pool (BM25 +
+
+  118      /// large enough to cover it (e.g. `offset + limit`, capped sensibly)
+  119:     /// and slice after re-ranking — see api-gateway's routes/search.rs.
+  120      pub fn search(
+
+  135          // min-citations/min-stars filters (Phase 6) are deliberately NOT
+  136:         // done here — see api-gateway's filters.rs for why those apply as
+  137          // a post-retrieval step instead.
+
+  186  
+  187:     /// Fetches one document by its exact (source, source_id) — no ranking,
+  188      /// no query matching, just a lookup. Used to hydrate a hit that came
+
+  222          // No query terms matched this doc (it wasn't retrieved by lexical
+  223:         // search) — a raw score of 0.0 means it contributes nothing to the
+  224          // relevance signal once ranking normalizes it, which is exactly
+
+  229  
+  230:     /// See suggest::suggest_prefix — typeahead suggestions as the user types.
+  231      pub fn suggest_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<crate::suggest::TermSuggestion>> {
+
+  234  
+  235:     /// See suggest::spell_correct — "did you mean" for a single word.
+  236      pub fn spell_correct(
+
+  290  /// same empty index directory at roughly the same moment (they only
+  291: /// depend on Postgres, not on each other — see docker-compose.yml). If
+  292  /// both processes hit "no meta.json yet" at once, one of them can lose a
+  293  /// race and return an error, and previously that error propagated up to
+  294: /// an `.expect(...)` in main.rs and crashed the whole container — which is
+  295  /// the root cause behind the "frontend shows a 500" symptom some
+
+  299  /// The fix isn't to avoid the race (both sides legitimately need to open
+  300: /// the index) — it's to not treat one lost race as fatal. By the time a
+  301  /// retry happens a few hundred milliseconds later, whichever process won
+
+backend/crates/indexer/src/schema.rs:
+   7  pub struct Fields {
+   8:     /// `documents.id` as text, e.g. "1042" — kept as a raw STRING (not a
+   9      /// numeric fast field) specifically so `Term::from_field_text` can be
+
+  16      /// Lowercased, untokenized copy of the title used for prefix and
+  17:     /// wildcard queries (see reader.rs) — a tokenized TEXT field's term
+  18      /// dictionary doesn't preserve contiguous substrings the way a raw
+
+  31      /// Character count of `content`, used as a lightweight "content
+  32:     /// quality" proxy (see ranking/src/quality_score.rs) — stored at index
+  33      /// time instead of re-measuring `content` on every search.
+  34      pub content_length: tantivy::schema::Field,
+  35:     /// Phase 6 AI Summary — an extractive summary computed by the Python
+  36      /// semantic-search service (see summarize.py), passed through
+  37      /// Postgres, and stored here purely for display (not indexed for
+  38:     /// search — the full `content` field already covers that).
+  39      pub summary: tantivy::schema::Field,
+  40:     /// Phase 6 Automatic Keyword Extraction — computed in Rust at index
+  41      /// time (see keywords.rs) directly from `content`, so it's always
+
+backend/crates/indexer/src/suggest.rs:
+    6  
+    7: /// One candidate term plus how many documents contain it — used both for
+    8  /// ranking typeahead suggestions (more common terms suggested first) and
+
+   19  /// Phase 3's prefix/wildcard search uses, so results are titles-as-typed
+   20: /// (lowercased), not stemmed/tokenized fragments — appropriate for a
+   21  /// typeahead dropdown where the user expects to see real title text.
+
+   73          // Scoped to terms starting with the same first character as a
+   74:         // cheap prune — real typos essentially never change the first
+   75          // letter (Damerau-Levenshtein research consistently finds it's the
+
+  117  
+  118: /// Standard iterative Levenshtein (edit) distance — insertions, deletions,
+  119  /// substitutions all cost 1. No external crate needed for something this
+
+  158          // two edits (a delete + an insert), which is fine for typeahead
+  159:         // purposes — max_distance=2 still catches it.
+  160          assert_eq!(levenshtein("transfromer", "transformer"), 2);
+
+backend/crates/indexer/src/writer.rs:
+   14  
+   15: /// How many rows to pull from Postgres per sync batch — bounds memory and
+   16  /// keeps each `commit()` reasonably sized.
+
+   18  
+   19: /// How many keyword phrases to extract and store per document — see
+   20  /// keywords.rs. 8 is enough to be useful without bloating every stored
+
+  112  /// (e.g. an updated star_count) or that embedding-sync attached a summary
+  113: /// to after the fact — see migration 0006's comment for the full history
+  114  /// of why this changed.
+
+  141          if batch_len < SYNC_BATCH_SIZE as usize {
+  142:             break; // last (partial) batch — caught up
+  143          }
+
+backend/crates/indexer/src/bin/sync.rs:
+  31      loop {
+  32:         // Phase 6: cursoring on `updated_at` instead of `id` — see
+  33          // migration 0006 and writer.rs's sync_from_postgres doc comment
+
+backend/crates/ranking/src/bm25.rs:
+   1  /// Tantivy scores every query with its built-in BM25 similarity (the
+   2: /// standard k1=1.2, b=0.75 parameters — Tantivy 0.22 doesn't expose a
+   3  /// public API to tune those per-field without reimplementing its Weight
+
+   6  /// unbounded score into something that can be fairly combined with the
+   7: /// other 0..1 signals (popularity, freshness, quality) — that's what this
+   8  /// module is for.
+
+  23          // Every candidate scored identically (common with a single-term
+  24:         // query against a small corpus) — treat them as equally relevant
+  25          // rather than dividing by ~zero.
+
+backend/crates/ranking/src/citation_score.rs:
+   1  /// A combined "how much has the community endorsed this" signal, from
+   2: /// citation count (papers) and star count (repos). Both are heavy-tailed —
+   3: /// most documents have single digits, a handful have tens of thousands —
+   4  /// so a raw linear scale would let one viral repo dominate every query.
+
+   9  /// Citations and stars are summed before the log rather than log'd
+  10: /// separately and averaged — a paper's citation count and a repo's star
+  11  /// count are never both non-zero for the same document today (see the
+
+backend/crates/ranking/src/freshness_score.rs:
+   4  /// its initial value. Two years is a deliberate choice for a *research*
+   5: /// search engine — unlike news search, a two-year-old paper or an
+   6  /// actively-maintained repo is still very relevant, so freshness should
+
+  17          // No date at all (shouldn't normally happen post-Phase-2, but a
+  18:         // future source might not provide one) — treat as neutral rather
+  19          // than penalizing or rewarding.
+
+backend/crates/ranking/src/quality_score.rs:
+   1  /// A deliberately simple "does this look like a substantive document"
+   2: /// heuristic — the spec's "کیفیت محتوا" (content quality) signal without
+   3  /// pretending to do real content-quality modeling (that's arguably a
+
+   7  ///     GitHub description isn't "worse" than a 3,000-word abstract for
+   8: ///     ranking purposes — reward reaching a reasonable floor, then flatten)
+   9  ///   - has authors listed (a document with no attributed author is more
+
+  12  ///     substantive enough to categorize)
+  13: const CONTENT_LENGTH_FLOOR: f64 = 200.0; // chars — reaching this is "enough"
+  14  
+
+backend/crates/ranking/src/reranker.rs:
+   20  impl Default for RankingWeights {
+   21:     /// Relevance (lexical) and semantic together dominate — a highly
+   22      /// popular but off-topic result should never outrank a strong topical
+
+   40      /// rest, then re-normalizes so they sum to 1.0. This is what lets the
+   41:     /// formula be tuned per-deployment without a code change — e.g. a
+   42      /// deployment that wants to lean harder on meaning-based matching
+
+   76  /// The per-signal breakdown behind `final_score`, returned in the API
+   77: /// response for transparency — useful for debugging "why is this result
+   78  /// ranked here" and for anyone building on top of the API who wants to
+
+  107  /// *entire* pool you want considered (lexical candidates plus any
+  108: /// semantic-only hits the caller hydrated in — see
+  109: /// `indexer::SearchEngine::get_by_source_id`) — this does not paginate,
+  110  /// callers slice the result themselves after re-ranking.
+
+  113  /// (already 0..1, so no batch normalization needed the way BM25 scores
+  114: /// require — cosine similarity is naturally bounded). A hit with no entry
+  115  /// gets 0.0, meaning "the semantic model found nothing meaningfully
+  116: /// similar" rather than being excluded — same fail-soft philosophy as
+  117  /// `semantic-client`'s empty-Vec-on-error behavior.
+
+backend/crates/semantic-client/src/lib.rs:
+    4  /// One hit from the semantic-search service's /search endpoint. Matched
+    5: /// against Tantivy's lexical results by `(source, source_id)` — see the
+    6  /// api-gateway's routes/search.rs for how the two get merged before
+
+   62              .and_then(|v| v.parse().ok())
+   63:             .unwrap_or(800); // deliberately tight — see doc comment on search()
+   64          Self::new(base_url, Duration::from_millis(timeout_ms))
+
+  107      /// Returns documents similar to the one identified by
+  108:     /// `(source, source_id)` — Phase 6's "similar articles/projects"
+  109      /// recommendation, built entirely on the embeddings Phase 5 already
+
+  142  
+  143: /// Minimal query-string percent-encoding — avoids pulling in a full `url`
+  144  /// dependency just for this. Covers the characters that actually show up
+
+crawler/src/db.rs:
+  118  
+  119:     /// Seeds an initial (source, target) pair with no cursor — i.e. "page 1".
+  120      pub async fn seed(&self, source: &str, target: &str, priority: i16) -> anyhow::Result<()> {
+
+  139      /// so silently ignoring re-crawls would let ranking go stale). Returns
+  140:     /// true if a row was actually written (inserted or updated) — used for
+  141      /// logging/metrics, not correctness.
+
+crawler/src/dedup.rs:
+  4  /// (whitespace, casing) don't produce false "unique" documents. This is the
+  5: /// cheap, syntactic dedup layer for Phase 2 — semantic near-duplicate
+  6  /// detection (same paper on arXiv and as a PDF elsewhere) is a Phase 6 AI
+
+crawler/src/fetcher.rs:
+  36      /// Returns an error immediately (no retry) if robots.txt disallows the
+  37:     /// path — that's a policy decision, not a transient failure.
+  38      pub async fn get_text(&self, url: &str) -> Result<String> {
+
+  72          // Attach a GitHub token if we have one and this request is to the
+  73:         // GitHub API — raises the search rate limit from 10 to 30 req/min.
+  74          if url.starts_with("https://api.github.com") {
+
+crawler/src/main.rs:
+  16  #[derive(ClapParser)]
+  17: #[command(name = "crawler", about = "AI Research Search Engine — web crawler")]
+  18  struct Cli {
+
+  27      /// Seeds initial (source, target) pairs into the queue so there's
+  28:     /// something for `run` to process. Safe to re-run — duplicates are
+  29      /// ignored via the (source, target, cursor) uniqueness constraint.
+
+  81      if stats.is_empty() {
+  82:         println!("crawl_queue is empty — run `crawler seed` first.");
+  83          return Ok(());
+
+crawler/src/models.rs:
+  34      /// omitting the field, so ranking code never has to special-case a
+  35:     /// missing signal — see `database/postgres/migrations/0004_ranking_signals.sql`.
+  36      pub citation_count: i64,
+
+crawler/src/robots_txt.rs:
+   8  /// Parsed rules for the `User-agent: *` group of a robots.txt file.
+   9: /// We deliberately only honor the wildcard group — the crawler identifies
+  10  /// itself with one consistent User-Agent (see Config::user_agent) and never
+
+  60          }
+  61:         // No robots.txt, or it errored — default to "allow everything, be polite".
+  62          _ => RobotsRules {
+
+crawler/src/scheduler.rs:
+   9  /// (respecting a max concurrency), then sleep and repeat. This is the
+  10: /// entire Phase 2 crawl loop — Phase 7 may replace the polling loop with a
+  11  /// message-queue-driven push model (NATS/Kafka), but the parser/dedup/db
+
+  24  
+  25:         // Bound concurrency so we don't hammer every host at once —
+  26          // per-host politeness is handled separately by the fetcher's
+
+crawler/src/parsers/arxiv.rs:
+   14  /// Pulls papers from arXiv's official Export API rather than scraping
+   15: /// arxiv.org's HTML pages — it's the sanctioned integration path, returns
+   16  /// clean structured data, and doesn't run into robots.txt / ToS ambiguity
+
+   51          // arXiv's API just returns fewer entries than requested on the last
+   52:         // page — no explicit "hasMore" flag, so that's our exhaustion signal.
+   53          let next_cursor = if documents.len() as u32 == PAGE_SIZE {
+
+  106              // arXiv's Export API doesn't return citation counts, and
+  107:             // "stars" doesn't apply to a paper — both stay 0. See the
+  108              // Phase 4 migration comment for how real citation counts
+
+crawler/src/parsers/github.rs:
+  13  /// Pulls repositories from GitHub's official REST Search API rather than
+  14: /// scraping github.com pages — same reasoning as the arXiv parser: it's
+  15  /// structured, sanctioned, and far more stable than HTML scraping.
+
+crawler/src/parsers/mod.rs:
+   8  
+   9: /// Every data source (arXiv, GitHub, and — in later phases — Hugging Face,
+  10  /// Papers With Code, Stack Overflow, ACM, IEEE, generic docs sites) plugs
+
+  29  /// Adding Phase 3's Hugging Face / Papers With Code / Stack Overflow
+  30: /// sources means adding one match arm here and one new module — nothing
+  31  /// else in the crawler changes.
+
+database/postgres/migrations/0002_documents.sql:
+  10  --     arrives under a different source_id (true content-level dedup lands in
+  11: --     Phase 6's "Duplicate Detection" AI feature — this is the cheap
+  12  --     first line of defense).
+
+database/postgres/migrations/0004_ranking_signals.sql:
+   6  --
+   7: -- `citation_count` defaults to 0 for every source today — arXiv's own
+   8  -- Export API (used by Phase 2's crawler) does not return citation counts.
+
+  11  -- README "Known Phase 4 scope limits"). The column exists now so that
+  12: -- integration is a pure crawler-side addition later — nothing in the
+  13  -- ranking formula, schema, or API changes when it starts being populated.
+
+database/postgres/migrations/0006_summaries_and_duplicates.sql:
+   5  --    brand-new rows, but Phase 4 changed the crawler to UPDATE existing
+   6: --    rows in place (refreshing star_count on re-crawl) — and an
+   7  --    id-based cursor never revisits a row it has already passed, so
+
+  14  --    that instead of `id`. Every writer that changes a row (the crawler's
+  15: --    upsert) is responsible for bumping it explicitly — see
+  16  --    crawler/src/db.rs. embedding-sync's own summary write also bumps it
+
+  19  --    to worry about. embedding-sync's *own* cursor stays id-based and
+  20: --    unchanged — it only ever needs "what's new", never "what changed".
+  21  ALTER TABLE documents
+
+  28  --    after a document is first crawled and embedded (see
+  29: --    semantic-search/app/summarize.py) — a document with no summary yet
+  30  --    just doesn't show one, same "pipelines can lag each other" pattern
+
+frontend/src/app/page.tsx:
+  47          <p className="mt-1 text-sm text-gray-500">
+  48:           Semantic search across arXiv, GitHub, and more — recommendations,
+  49            AI summaries, and advanced filters are live.
+
+  67              <p className="text-sm text-gray-500">
+  68:               No matches yet — the crawler and indexer may still be catching up,
+  69                or a filter may be excluding everything. Try again in a minute, a
+
+frontend/src/components/ResultCard.tsx:
+  64  
+  65:       {/* Phase 6 AI Summary — shown in preference to the raw snippet when
+  66            available, since it's a purpose-built condensation rather than a
+
+  77            // Snippet HTML comes from Tantivy's SnippetGenerator, which only
+  78:           // ever wraps matched terms in <b>...</b> — safe to render directly.
+  79            <p
+
+frontend/src/components/SearchBar.tsx:
+  53        } catch {
+  54:         // Suggestions are a nice-to-have — silently drop failures rather
+  55          // than disrupting typing with an error state.
+
+frontend/src/lib/api-client.ts:
+  19    snippet: string;
+  20:   /** Raw Tantivy relevance score — kept for transparency; results are
+  21     * actually ordered by `scores.final_score` (see ranking crate, Phase 4). */
+
+  27    scores: ScoreBreakdown;
+  28:   /** Phase 6 AI Summary — empty string until embedding-sync attaches one. */
+  29    summary: string;
+
+infra/docker-compose.yml:
+  140        - "8001:8001"
+  141:     # First boot downloads the model (~80MB) — subsequent starts reuse the
+  142      # pip/HuggingFace caches baked into the image layer, but the very first
+
+  166    # Shared between `indexer` (writer) and `backend` (reader) so api-gateway
+  167:   # sees new documents as soon as indexer-sync commits them — no restart,
+  168    # no network hop, just the same files on disk (see ReloadPolicy in
+
+infra/docker/semantic-search.Dockerfile:
+  12  # torch is installed separately from the CPU-only wheel index first, so pip
+  13: # doesn't fall back to the default (CUDA-enabled) build — that alone cuts the
+  14  # image's download size from several GB down to a few hundred MB. requirements.txt
+
+  23  
+  24: # SERVICE_ROLE picks which process this container runs — "api" (default)
+  25  # serves FastAPI on :8001, "sync" runs the embedding sync loop. One image,
+  26: # two roles, selected purely by an env var in docker-compose.yml — avoids
+  27  # maintaining two near-identical Dockerfiles for what's really the same
+
+semantic-search/app/config.py:
+   6  class Settings(BaseSettings):
+   7:     """All runtime config comes from the environment — same convention as
+   8      the Rust services (see crawler/src/config.rs, api-gateway/src/config.rs)
+
+  20      # (titles + abstracts, not full papers). Swapping to a larger model
+  21:     # later only means changing this + VECTOR_SIZE — nothing else in the
+  22      # pipeline (Qdrant schema, Rust client, ranking) is model-specific.
+
+semantic-search/app/main.py:
+  13  app = FastAPI(
+  14:     title="AI Research Search Engine — Semantic Search",
+  15      description="Phase 5: embedding-based semantic search over crawled documents.",
+
+  54      """Exposed mainly for debugging/testing the embedding pipeline in
+  55:     isolation — the sync script embeds in batches directly via
+  56      `encoder.encode_batch` rather than calling this over HTTP."""
+
+  82      """Called by the Rust api-gateway (see backend/crates/semantic-client)
+  83:     on every `/search` request alongside the lexical Tantivy query — see
+  84      that crate's doc comment for how the two result sets get combined.
+
+  95  def recommend(source: str, source_id: str, limit: int = 10) -> SemanticSearchResponse:
+  96:     """Phase 6: "documents similar to this one" — called by the Rust
+  97      api-gateway's /recommendations endpoint. Pure vector-similarity lookup
+
+semantic-search/app/qdrant_client.py:
+    1: """Thin wrapper around the Qdrant client — the one place that knows the
+    2  collection schema (vector size, distance metric, payload shape), so both
+
+   27      """Creates the collection if it doesn't exist yet. Safe to call on
+   28:     every startup (of both the API and the sync script) — Qdrant no-ops if
+   29      the collection is already there with a matching config."""
+
+   42              # Cosine distance matches the L2-normalized vectors produced by
+   43:             # encoder.py (normalize_embeddings=True) — with normalized
+   44              # vectors, cosine similarity and dot product rank identically,
+
+   49      # Payload indexes make the `source` filter (used the same way as
+   50:     # Tantivy's source filter — see indexer/src/reader.rs) fast instead of
+   51      # a full collection scan per query.
+
+   70      re-embedding a document (e.g. after a content update) is a natural
+   71:     upsert, not a duplicate — same idempotency principle as the indexer's
+   72      delete-then-add-by-id in Phase 3.
+
+  118      """Looks a point up by its natural key (not Qdrant's internal point id)
+  119:     using `scroll` with a payload filter — avoids the API service needing
+  120      its own Postgres connection just to translate (source, source_id) into
+
+  142      searches for its nearest neighbors, excluding itself. This is Phase 6's
+  143:     entire "similar documents" recommendation — no separate model, just
+  144      reusing the embeddings Phase 5 already computes.
+
+  158      other points whose cosine similarity to `vector` is at or above
+  159:     `threshold` — a near-perfect match is a strong signal the two crawled
+  160      entries describe the same underlying work (e.g. a paper cross-posted
+
+semantic-search/app/summarize.py:
+   1: """Phase 6 "AI Summary" — extractive, not generative.
+   2  
+
+   9  the sentences most "central" to the document as a whole (closest to the
+  10: mean of all sentence embeddings) — a well-established extractive
+  11  summarization technique (a simplified, embedding-based cousin of
+  12  TextRank). The output reads as 2-3 real sentences lifted from the source,
+  13: not a paraphrase — an honest trade-off for zero extra infrastructure.
+  14  """
+
+  37      text is too short to meaningfully summarize (e.g. a one-line GitHub
+  38:     description) — a document that short IS its own summary, and
+  39      fabricating one would be worse than showing none.
+
+  47  
+  48:     # Cosine similarity to the centroid — embeddings are already
+  49      # L2-normalized (see encoder.py), so this is just a dot product.
+
+  52      top_indices = np.argsort(-similarities)[:max_sentences]
+  53:     # Preserve original sentence order rather than similarity-rank order —
+  54      # a summary reads far more naturally that way.
+
+semantic-search/app/sync.py:
+    2  `embedding-sync` Docker service) that keeps Qdrant caught up with
+    3: Postgres — the embedding-pipeline equivalent of Phase 3's `indexer-sync`
+    4  binary, just written in Python since that's where the model lives.
+
+   11  This cursor stays id-based (unlike indexer-sync's Phase 6 switch to
+   12: `updated_at` — see migration 0006's comment) because embedding-sync only
+   13  ever needs "what's new", never "what changed": each document is embedded,
+
+   34  # same underlying work" rather than merely "topically similar". Chosen
+   35: # conservatively high — the goal is to flag genuine near-duplicates
+   36  # (cross-posted papers, forked repos with identical descriptions) for
+
+   68      # Explicitly bumps updated_at so indexer-sync's Phase 6 timestamp
+   69:     # cursor picks this up — see migration 0006's comment. Safe: indexer-sync
+   70      # only reads `documents`, so there's no write-triggers-reread loop back
+
+  106          # Embedding title + content (truncated inside encode_batch) gives
+  107:         # the model more signal than title alone — a short title like
+  108          # "pytorch/pytorch" carries almost no semantic content by itself.
+
+  127          # Phase 6: AI Summary + Duplicate Detection, right after each
+  128:         # document's vector is available — no separate pass needed.
+  129          for row, vector in zip(batch, vectors):
+
+  158          if len(batch) < settings.embedding_sync_batch_size:
+  159:             break  # last (partial) batch — caught up
+  160  
+
+  168      # Warms the model once at startup, same reasoning as main.py's
+  169:     # startup hook — the first batch shouldn't pay the model-load cost.
+  170      from app.embeddings.model_loader import get_model
+
+semantic-search/app/embeddings/encoder.py:
+   7      exported once to ONNX and served via `onnxruntime`, which is
+   8:     meaningfully faster for CPU-only inference — exactly the environment
+   9      this whole stack runs in (see infra/docker-compose.yml, no GPU
+
+  34  def encode_batch(texts: list[str]) -> list[list[float]]:
+  35:     """Encodes many texts at once — used by the sync script, where batching
+  36      is the difference between embedding a backlog in minutes vs hours."""
+
+semantic-search/app/embeddings/onnx_export.py:
+    5  attention). Exporting just the transformer to ONNX and re-implementing the
+    6: pooling step in numpy is a well-known recipe for CPU inference speedups —
+    7  `onnxruntime`'s graph optimizations meaningfully outperform eager PyTorch
+
+   33      to ONNX. Meant to be run once (e.g. as a startup step or an offline
+   34:     build step), not on every request — re-run only when
+   35      EMBEDDING_MODEL changes.
+
+   86          raise FileNotFoundError(
+   87:             f"no ONNX model at {model_path} — run export_model_to_onnx() first, "
+   88              "or set USE_ONNX=false to use the PyTorch path"
+
+  100      embeddings, weighted by the attention mask so padding tokens don't
+  101:     contribute) — this step happens inside the PyTorch model normally, but
+  102      ONNX only exported the base transformer above, so it's done here.
+
+  111      """Same contract as encoder.encode_batch, served via ONNX Runtime
+  112:     instead of PyTorch. Raises on any failure — callers are expected to
+  113      catch and fall back, not to treat this as always-available."""
+
+semantic-search/tests/test_pooling.py:
+   1: """These tests avoid needing a live Qdrant instance or a downloaded model —
+   2  they only check the pure-Python shaping logic. Integration testing against
+
+  17  
+  18:     # Average of [1,1] and [3,3] is [2,2] — the padding token's [999,999]
+  19      # must not influence the result.

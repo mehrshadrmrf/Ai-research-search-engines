@@ -1,0 +1,19 @@
+[package]
+name = "indexer"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "indexer-sync"
+path = "src/bin/sync.rs"
+
+[dependencies]
+tantivy.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow = "1"
+document-store = { path = "../document-store" }
